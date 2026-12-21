@@ -51,19 +51,20 @@ postgresql + psycopg :// myuser : mypassword @ db : 5432 / mydb
    DB種類    ドライバ名   ユーザ名   パスワード      ホスト ポート  DB名
 ```
 
-- ホスト名は `db`（compose のサービス名）。`localhost` ではない。（組み込みDNSサーバー（Embedded DNS Server）が自動で名前解決を行ってくれる）
+- ホスト名は `db`（compose のサービス名）。`localhost` ではない。（組み込みDNSサーバー（`Embedded DNS Server`）が自動で名前解決を行ってくれる）
 - **SQLAlchemy だけでは DB に繋がらない**。SQLAlchemy は SQL を組み立てる係で、
   実際に PostgreSQL と通信するのは別ライブラリ（ドライバ）の仕事。
   `postgresql+psycopg` と書くなら `psycopg` パッケージが要る（`uv add "psycopg[binary]"`）。
   `[binary]` はコンパイル済みバイナリ版という意味で、ビルド環境が不要になる。
 
-### 接続はいつ起きるのか（遅延の3段階）
+### 接続はいつ起きるのか（遅延の4段階）
 
-| コード | 何をするか | DB に繋ぐか |
-| --- | --- | --- |
-| `create_engine(url)` | URL を解析し、ドライバを import する | **繋がない** |
-| `SessionLocal()` | Session オブジェクトを作るだけ | **繋がない** |
-| `session.execute(...)` | ここで初めて接続を取りに行く | **繋ぐ** |
+| コード | いつ | 何をするか | DB に繋ぐか |
+| --- | --- | --- | --- |
+| `create_engine(url)` | import 時 | URL を解析し、ドライバを import する | **繋がない** |
+| `SessionLocal = sessionmaker(...)` | import 時 | `Session` を作るためのコーラブル（ファクトリ）を用意するだけ | **繋がない** |
+| `SessionLocal()` | リクエスト時 | `Session` インスタンスを作るだけ | **繋がない** |
+| `session.execute(...)` | リクエスト時 | ここで初めて接続を取りに行く | **繋ぐ** |
 
 この性質のおかげで、エラーの出るタイミングが分かれる:
 
@@ -111,13 +112,14 @@ if result == 1:
     return {"db": "ok"}
 ```
 
-#### 補足: `scalar()` / `scalar_one_or_none()` / `scalar_one()` の違いと使い分け
+#### 補足: `scalar()` / `scalar_one_or_none()` / `scalar_one()` / `scalars()` の違いと使い分け
 
-| メソッド | 0件のとき | 1件のとき | 2件以上のとき |
-| :--- | :--- | :--- | :--- |
-| **`scalar()`** | `None` | 値を返す | **先頭の1件目だけを返す**（2件目以降は無視） |
-| **`scalar_one_or_none()`** | `None` | 値を返す | **`MultipleResultsFound` 例外が発生** |
-| **`scalar_one()`** | **`NoResultFound` 例外が発生** | 値を返す | **`MultipleResultsFound` 例外が発生** |
+| メソッド | 返すもの | 0件のとき | 1件のとき | 2件以上のとき |
+| :--- | :--- | :--- | :--- | :--- |
+| **`scalar()`** | 値（1件） | `None` | 値を返す | **先頭の1件目だけを返す**（2件目以降は無視） |
+| **`scalar_one_or_none()`** | 値（1件） | `None` | 値を返す | **`MultipleResultsFound` 例外が発生** |
+| **`scalar_one()`** | 値（1件） | **`NoResultFound` 例外が発生** | 値を返す | **`MultipleResultsFound` 例外が発生** |
+| **`scalars()`** | `ScalarResult`（イテレータ：各行の `Row` タプル（例: `(User(...),)`）から先頭列だけを取り出すビュー） | 空のイテレータ | 1件分のイテレータ | 全件分のイテレータ |
 
 **実務・Web API 開発での使い分けの結論:**
 
@@ -214,10 +216,12 @@ class Settings(BaseSettings):
 
 ### `fastapi run` と `fastapi dev` の違い
 
-| | reload | 待ち受けアドレス |
+| | reload | 待ち受け先（アドレス:ポート） |
 | --- | --- | --- |
-| `fastapi run` | 無効 | `0.0.0.0` |
-| `fastapi dev` | 有効 | `127.0.0.1` |
+| `fastapi run` | 無効 | `0.0.0.0:8000` |
+| `fastapi dev` | 有効 | `127.0.0.1:8000` |
+
+※ ポート番号はどちらもデフォルト `8000`（`--port` で変更可）。異なるのは待ち受けアドレス（`--host`）。
 
 `run` は本番モード。開発中は `fastapi dev` を使う。
 

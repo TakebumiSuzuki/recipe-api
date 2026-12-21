@@ -50,7 +50,7 @@ RecipeDesc = Annotated[
 # exclude_unset が設定されば drop される)。
 # 同様に、Read系の場合、from_attributes=Trueで、sqlalchemy モデルにその属性が存在しない
 # 場合には、この default, default_factoryが使われ補完される。しかし、通常の使用では、
-# SQLAlchemym モデルは通常カラムには必ず何がしかの値が入るし、relationshipカラムでは、
+# SQLAlchemy モデルは通常カラムには必ず何がしかの値が入るし、relationshipカラムでは、
 # 該当するデータがない場合には、自動で [] などの空のリストを入れてくれるので、Read系で
 # これらが使われることは基本、ないと考えて良い。
 class RecipeCreate(BaseModel):

@@ -5,7 +5,7 @@
 # その後、この階層から __init__.py の有無を親にのぼりながら検証すること
 # により、結果的に backend/ がアプリのルートディレクトリだと決定され、
 # sys.path に登録される。
-# (また、同時に、Uvicorn に渡す文字列（app.main:appなど）を完成させる。)
+# (また、同時に、Uvicorn に渡す文字列（app.main:app など）を完成させる。)
 # 以上により、app/ は一つのパッケージとして認識され、そこに含まれる、
 # 各モジュールの __name__ 属性の値は app. から始まる文字列に決定される。
 # そして、各モジュールで getLogger(__name__) と書く慣例により、
@@ -26,6 +26,8 @@ def setup_logging():
         # つまり、単にレベル設定を無効化するというものではなく、ロガーの機能そのものを完全に停止させるという強力な設定
         # デフォルト値は True
         "disable_existing_loggers": False,
+        # 実際の出力では、まず、以下のフォーマットに従って１行目を作り、さらに、exc_info が渡されて
+        # いる場合、自動で改行を入れてスタックトレース・例外クラス名・例外メッセージを連結 する
         "formatters": {
             "default": {
                 # name には、その logger の __name__ が入る
@@ -83,7 +85,7 @@ def setup_logging():
     # （なお、ルートロガー "" だけは import logging の時点で既に自動生成済みで、ここで設定が上書きされる）
     logging.config.dictConfig(logging_config)
 
-    # このモジュールの __name__ の値は、 "app.core.logging_config" になる。
+    # このモジュール自体の __name__ の値は、 "app.core.logging_config" になる。
     # よって、以下のコードで、同名のloggerがインスタンス化される
     logger = logging.getLogger(__name__)
     # この後、以下のように設定を追加することは可能。その必要はないが一応。。
@@ -95,13 +97,14 @@ def setup_logging():
 
 """
 sys.path には、通常、以下の優先順位（先頭から探索される順）でパスが入る:
-1. 実行したスクリプトのディレクトリ（または対話モード・-c 実行時のカレントディレクトリ CWD）
+1. 実行したスクリプトのディレクトリ（または対話モード・-c 実行時のカレントディレクトリ CWD)
 2. 環境変数で指定した PYTHONPATH
 3. 標準ライブラリ（Python 本体に同梱の公式モジュール置き場: logging, json 等 → Python 本体の lib/python3.x/）
 4. 外部ライブラリ（uv add / pip install で追加したパッケージ置き場: fastapi 等 → .venv/lib/python3.x/site-packages/）
 
-なお、fastapi dev（または flask run）などのコマンドを実行すると、コマンド内の実装により、
-プロジェクトの基準ディレクトリ（CWD 等）が sys.path の先頭（インデックス 0）に自動的に追加される。
+なお、fastapi dev や fastapi run コマンドを実行すると、コマンド内の実装により、
+このファイルの冒頭に記述されている方法で、プロジェクトの基準ディレクトリが特定され、
+これが、sys.path の先頭（インデックス 0)に自動的に追加される。
 """
 
 """

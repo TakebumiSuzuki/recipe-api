@@ -128,7 +128,7 @@ INSERT INTO users (status, bio) VALUES ('active', NULL);
 | カラム | 保存結果 | 誰が補完するのか | 具体的な仕組み |
 | :--- | :--- | :--- | :--- |
 | **`status`** | `'active'` | **SQLAlchemy（Python側）** | INSERT 時は値が `None` のカラムを未指定と同じ扱いにする仕様のため、Python 側の `default` が適用される |
-| **`created_at`** | 現在日時 | **データベース（DB側）** | SQLAlchemy は `server_default` があるカラムを SQL から除外して送信するため、DB の `DEFAULT` が適用される |
+| **`created_at`** | 現在日時 | **データベース（DB側）** | 同様に値が `None` のため未指定扱いとなり、`server_default` があるカラムは INSERT 文から除外されるため、DB の `DEFAULT` が適用される |
 | **`bio`** | `NULL` | **SQLAlchemy（Python側）** | デフォルト値がないため、SQLAlchemy が明示的に NULL を送って保存される |
 
 > **🔍 SQLAlchemy は「`None` を渡した」と「何も渡さなかった」を区別できないの？**

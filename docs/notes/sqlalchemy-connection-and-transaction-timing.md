@@ -136,6 +136,8 @@ def run_migrations_online() -> None:
         )
 ```
 
+※ `with` の裏側：`__enter__` が `self` をそのまま返すため `as connection` に `Connection` オブジェクトが入り、終了時の `__exit__` で `self.close()` が呼ばれます。
+
 #### 3. トランザクションを張るタイミング (`with context.begin_transaction():`)
 `with context.begin_transaction():` ブロックに入った瞬間に、`context` が保持している `connection` に対して内部で `connection.begin()` を呼び出し、SQLAlchemy の `Connection` 内に**トランザクション管理オブジェクト（`RootTransaction`）**を生成します。`RootTransaction` は、`with` ブロックを抜けた際に `context` からの終了通知を受けてドライバへ `commit()` / `rollback()` を指示する管理役です（この時点ではまだ DB へ `BEGIN` は送られません）。
 実際の **`BEGIN`** は、`context.run_migrations()` の中で最初の SQL（`alembic_version` テーブルの確認 `SELECT` や DDL）を実行する直前に、`psycopg` が暗黙的に DB へ送信します。
@@ -148,6 +150,8 @@ def run_migrations_online() -> None:
             context.run_migrations()
         # ↑ 3. ブロックを正常に抜けると COMMIT（例外時は ROLLBACK）を送信
 ```
+
+※ `with` の裏側：`__enter__` は `self` を返すだけ（`as` がないため未使用）で、`__exit__` は内部の `RootTransaction.__exit__` に委譲して正常終了時は `commit()`・例外発生時は `rollback()` を呼び、最後にトランザクション参照をクリアします。
 
 #### 4. 終了時
 `with connectable.connect() as connection:` のブロックを抜けた瞬間に、`NullPool` であるためプールには戻されず、**物理接続そのものを完全に切断・破棄**します。

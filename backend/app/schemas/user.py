@@ -5,16 +5,16 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 class UserSummary(BaseModel):
     id: int
-    name: str = Field(min_length=2, max_length=50)
+    name: str
     email: EmailStr
     model_config = ConfigDict(from_attributes=True)
 
 
 class UserPublic(BaseModel):
     id: int
-    name: str = Field(min_length=2, max_length=50)
+    name: str
     email: EmailStr
-    bio: str | None = Field(None, max_length=1000)
+    bio: str | None
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)

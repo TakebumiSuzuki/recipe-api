@@ -258,14 +258,16 @@ pytest の `db_session` フィクスチャ（`scope="function"`）により、�
 
 テスト開始 (fixture setup: backend/tests/conftest.py)
   │
-  ├─ connection.begin()                ← ① 外側の親トランザクションの管理を開始
+  ├─ connection.begin()                ← ① 外側の親トランザクションの管理を開始（この時点ではDBへ BEGIN 未送信）
   │                                       ※ session = Session(..., join_transaction_mode="create_savepoint")
   │
   │  ─── ここから FastAPI / アプリコードの処理 ───
   │
   ├─ session.add(user)                 ← (メモリ上の保留リストに追加。DB通信・SAVEPOINTなし)
-  ├─ session.flush() / execute(...)    ← ② 初回DB通信直前に SQLAlchemy が自動で SAVEPOINT sa_1 を発行
-  │                                       その直後に INSERT / SELECT クエリを実行
+  ├─ session.flush() / execute(...)    ← ② 初回DB通信時に以下の順でSQLを送信
+  │                                       1. BEGIN（psycopg が最初のSQL送信直前に自動発行）
+  │                                       2. SAVEPOINT sa_1（SQLAlchemy が自動発行）
+  │                                       3. INSERT / SELECT クエリ本体
   │
   ├─ session.commit()                  ← ③ Session が管理する SAVEPOINT sa_1 を解放
   │                                       「RELEASE SAVEPOINT sa_1」を発行
@@ -275,8 +277,9 @@ pytest の `db_session` フィクスチャ（`scope="function"`）により、�
   │
   │  ─── テスト終了 (fixture teardown: backend/tests/conftest.py) ───
   │
-  ├─ session.close()                   ← ⑤ 未終了の sa_2 があれば ROLLBACK TO SAVEPOINT
-  │                                       Session の状態も片付ける（親 Tx は維持）
+  ├─ session.close()                   ← ⑤ 未終了の sa_2 があれば ROLLBACK TO SAVEPOINT（なければDB通信なし）
+  │                                       Session の状態を片付ける（親 Tx は維持）
+  │                                       ※ORMオブジェクトの切り離し（expunge/参照解除）や内部状態のリセットも毎回実施
   └─ transaction.rollback()            ← ⑥ 外側の親トランザクションを ROLLBACK
                                           解放済みの sa_1 の変更も含め、残った行データの変更を取り消す
 ```

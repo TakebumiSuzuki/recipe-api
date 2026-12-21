@@ -17,6 +17,9 @@ def engine() -> Generator[Engine]:
     _engine = create_engine(url=get_settings().test_database_uri)
     yield _engine
     # 全テスト終了時に接続プールを破棄
+    # アプリ本体のコードでは、稼働中プールをずっと使い、終了時はOSの回収に
+    # 任せてしまうことが多い。もちろん破棄を明示的に書くこともできる。
+    # テストでは以下のように明示的に閉じ、DB側の残存接続や未解放警告を防ぐ。
     _engine.dispose()
 
 

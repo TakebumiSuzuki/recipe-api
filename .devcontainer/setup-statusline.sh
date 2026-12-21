@@ -7,7 +7,7 @@ set -e
 
 CLAUDE_DIR="$HOME/.claude"
 SETTINGS="$CLAUDE_DIR/settings.json"
-STATUSLINE_SRC="/workspaces/cc-dev-container/.devcontainer/statusline-command.sh"
+STATUSLINE_SRC="$(pwd)/.devcontainer/statusline-command.sh"
 
 mkdir -p "$CLAUDE_DIR"
 

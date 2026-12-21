@@ -1,0 +1,75 @@
+services:
+  app:
+    build:
+      context: .
+    # VS Code がアタッチするためコンテナを生かし続ける
+    command: sleep infinity
+    # user: は指定しない。Dockerfile の USER node がデフォルトユーザーになる。
+    # compose 側で user: を固定すると VS Code Server の初期セットアップで
+    # 権限エラーが起きるため、ユーザー切替は devcontainer.json の remoteUser に一任。
+    volumes:
+      # 以下では、ライブラリの置き場（.venv, node_modules など）も含め、
+      # プロジェクト全体をそのままホスト側にバインドマウントして永続化している。
+      # そのため、コンテナ（Linux）内で入れたライブラリはホスト（Mac）側からは動かせず、
+      # 開発は devcontainer 内だけで行う前提になる。
+      # ホスト側でも動かしたくなったり動作が遅く感じたりしたときは、
+      # .venv や node_modules だけ別の名前付きボリュームに切り分ければよい。
+      - ../:/workspace
+
+      # Claude Code の状態を永続化。
+      # Dockerfile の ENV で CLAUDE_CONFIG_DIR=/home/node/.claude を設定しているため、
+      # あらゆる設定ファイルや認証情報、会話履歴などがこの配下に集約され、ボリュームに永続化される。
+      - claude-state:/home/node/.claude
+
+      # Antigravity CLI (agy) の状態を永続化。
+      # 設定・認証トークン・会話履歴 (~/.gemini/antigravity-cli/) や、
+      # グローバルの MCP・フック・プラグイン (~/.gemini/config/) がすべてこの配下に集約されている。
+      # バイナリ本体 (/home/node/.local/bin/agy) とは別なので衝突しない。
+      - agy-state:/home/node/.gemini
+
+      # shell 履歴 (.bash_history)。単一ファイルは named volume にできないので、
+      # ディレクトリ /commandhistory をマウントし .bashrc 側で HISTFILE をそこに向ける。
+      # ターミナルが ./.bashrc を読んで bash を起動すると、履歴はこの /commandhistory 内に残る。
+      # named volume なのでコンテナを rebuild しても履歴が消えない、というわずかな使い勝手のメリット。
+      - command-history:/commandhistory
+
+      # ホスト上の ./.bashrc を /home/node/.bashrc として見せる bind mount（既定の .bashrc を置き換える）。
+      # VS Code のターミナル(bash)が起動時にこの $HOME/.bashrc を読み込む。
+      - ./.bashrc:/home/node/.bashrc
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:18-trixie
+    # ローカル開発コンテナ専用の固定値のため、別プロジェクトへの流用性を優先して直書き。
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: dev
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./initdb.d:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+      start_interval: 1s
+
+volumes:
+  # 以下で指定しているボリューム名は内部的には、
+  # <プロジェクトフォルダ名>_devcontainer_<ボリューム名> のように命名される
+  # （例: my-app_devcontainer_claude-state）。
+  # <プロジェクトフォルダ名> の部分は Mac（ホスト）側で開いているフォルダ名。
+  # よって、別の場所で同じフォルダ名のプロジェクトを作るとボリュームが競合するので注意。
+  # ただし、この接頭辞は Dev Containers 拡張が docker compose 起動時にフラグで付与する仕組み。
+  # 自分で `cd .devcontainer && docker compose up` した場合は接頭辞が
+  # devcontainer_ だけになり、別のボリュームになる（認証も履歴も引き継がれない）。
+  # 詳細は docs/docker-volume-naming.md を参照。
+  claude-state:
+  agy-state:
+  command-history:
+  postgres-data:

@@ -45,25 +45,49 @@ recipe = Recipe(title="オムライス", cook_time_min=15, servings=2)
 
 ---
 
-### ② 【最大の落とし穴】アプリ側から `created_at=None` を送る：【エラーになる】
+### ② 【要注意】アプリ側から `created_at=None` を送る場合（ORM と SQL/Core の違い）
 
-「`created_at` を `None` にしておけば、空扱いになって DB 側でデフォルト値を入れてくれるのでは？」と考えがちですが、**これは動きません**。
+「`created_at` を `None` にしておけば、空扱いになって DB 側でデフォルト値を入れてくれるのでは？」という疑問に対する答えは、**ORM の通常 INSERT か、SQL / Core / UPDATE かによって挙動が異なります**。
+
+#### パターン A: SQLAlchemy ORM の通常 INSERT の場合（実は `server_default` が発動する）
 
 ```python
-recipe = Recipe(title="オムライス", created_at=None)
+recipe = Recipe(title="オムライス", created_at=None)  # ※型チェッカー上は Mapped[datetime] 違反
+session.add(recipe)
+session.commit()
 ```
 
-- **挙動**: SQLAlchemy は `created_at` 列に `NULL` を割り当てて INSERT 文を発行します。
+- **挙動**: SQLAlchemy ORM の INSERT 組み立て処理（`orm/persistence.py`）では、**値が `None` のカラムを未指定と同じ扱いにしてスキップする**仕様になっています（`evaluates_none()` が無い場合）。そのため `server_default` を持つ `created_at` は INSERT 文から除外されます。
 - **発行 SQL**:
+  ```sql
+  INSERT INTO recipes (title) VALUES ('オムライス') RETURNING id, created_at;
+  ```
+- **結果**: 結果的には DB 側の `DEFAULT now()` が発動して現在時刻が入ります（詳細は [sqlalchemy-model-instance-operation.md](./sqlalchemy-model-instance-operation.md) の 5 章を参照）。ただし、`Mapped[datetime]` に `None` を渡すのは型違反であり、後述の Core や UPDATE とは挙動が食い違うため、**意図的に `None` を渡す書き方は避けるべき**です。
+
+#### パターン B: SQL の仕様・SQLAlchemy Core・`null()`・UPDATE の場合（エラーになる）
+
+SQL の仕様上、**`DEFAULT`（`server_default`）が発動するのは「INSERT 文でそのカラム自体が指定されなかったとき」だけ** です。明示的に `NULL` が SQL として送信された場合、DB は「値がないからデフォルトを使おう」とは解釈せず、**「利用者が明示的に NULL を入れたがっている」** と解釈するため、NOT NULL 制約違反で落ちます。
+
+実際に `NULL` が送信されてエラーになるのは次のケースです：
+
+```python
+from sqlalchemy import insert, null
+
+# ① SQLAlchemy Core の insert().values(...) で明示的に None を渡す
+session.execute(insert(Recipe).values(title="オムライス", created_at=None))
+
+# ② ORM で明示的に SQL の NULL を指定する null() を使う
+recipe = Recipe(title="オムライス", created_at=null())
+
+# ③ 既存レコードの UPDATE 時に None を代入する
+recipe.created_at = None
+```
+
+- **発行 SQL（INSERT の場合）**:
   ```sql
   INSERT INTO recipes (title, created_at) VALUES ('オムライス', NULL);
   ```
 - **結果**: **`IntegrityError: null value in column "created_at" violates not-null constraint`（エラー）**
-
-#### なぜエラーになるのか？（SQL の標準仕様）
-SQL の仕様上、**`DEFAULT`（server_default）が発動するのは「INSERT 文でそのカラム自体が指定されなかったとき」だけ** です。
-明示的に `NULL` が渡された場合、DB は「値がないからデフォルトを使おう」とは解釈せず、**「利用者が明示的に NULL を入れたがっている」** と解釈します。
-しかし、`Mapped[datetime]` は NOT NULL 制約を持つため、制約違反で弾かれます。
 
 ---
 
@@ -86,7 +110,7 @@ recipe = Recipe(title="オムライス", created_at=custom_time)
 ---
 
 > **FastAPI / Pydantic でのポイント**:
-> API で新規作成を受け取るスキーマ（`RecipeCreate`）には、そもそも `created_at` フィールドを含めない設計にするのが鉄則です。クライアントから受け取らないことで、うっかり `None` が DB に流れるのを防げます。
+> API で新規作成を受け取るスキーマ（`RecipeCreate`）には、そもそも `created_at` フィールドを含めない設計にするのが鉄則です。クライアントから受け取らないことで、意図しない日時での上書きや型不整合、Core / UPDATE 経由でうっかり `NULL` が流れる事故を防げます。
 
 ---
 
@@ -103,11 +127,11 @@ SQLAlchemy 2.0 では、型ヒントに `| None`（Optional）を付けると、
 テーブル定義（DDL）には `NOT NULL` 制約が付きません。
 
 ### ② 未指定、または `None` を送ったときの挙動
-このカラムには `server_default` が設定されていません。
-- **未指定で送った場合**: INSERT 句から除外され、DB 側のデフォルト動作として **自動的に `NULL`** が入ります。
-- **明示的に `None` を送った場合**: `VALUES (..., NULL)` となりますが、カラムが `nullable=True` のため、エラーにならず **安全に `NULL`** が入ります。
+このカラムには `default` も `server_default` も設定されていません。
+- **ORM の通常 INSERT で未指定または `None` を渡した場合**: SQLAlchemy ORM は、デフォルト設定のないカラムに対して明示的に `NULL` を INSERT 文に含めます（`VALUES (..., NULL)`）。カラムが `nullable=True` のため、エラーにならず **安全に `NULL`** が入ります。
+- **SQLAlchemy Core で未指定にした場合**: INSERT 句から除外され、DB 側のデフォルト動作として **自動的に `NULL`** が入ります。
 
-つまり、`created_at` と違って **「未指定でも、明示的に `None` を渡しても、安全に NULL で登録される」** という挙動になります。
+いずれの場合も **「未指定でも、明示的に `None` を渡しても、安全に NULL で登録される」** という挙動になります。
 
 ### ③ エンドポイント関数から「公開（現在日時）」をセットする書き方
 
@@ -139,6 +163,10 @@ return recipe
 ```
 - **特徴**: DB サーバー側の時計（PostgreSQL の `now()`）で確実に更新されます。
 - **注意点**: `func.now()` は SQL 式オブジェクトのため、コミット直後の `recipe.published_at` はまだ Python の `datetime` ではなく SQL 式のままです。クライアントへレスポンスを返す前に **`session.refresh(recipe)`** を呼んで DB から実際の値を取得し直す必要があります。
+
+> **`published_at` と `updated_at` の使い分け**:
+> ここで紹介した `datetime.now(UTC)` の明示代入は、**`published_at` のように「公開ボタンを押した時」など必要なタイミングでアプリ側から明示的に日時を入れたいカラム**向けの書き方です。
+> 一方、`updated_at` のようにレコード更新時に**自動で**現在日時を入れたいカラムでは、アプリ側で都度 `datetime.now(UTC)` を渡すのではなく、モデル定義に `onupdate=func.now()` を設定するのが推奨です。詳細は末尾の **「7. 発展・気づき：updated_at の更新機序（onupdate と server_onupdate の決定的な違い）」** を参照してください。
 
 ---
 
@@ -296,7 +324,7 @@ class Recipe(Base):
 ```
 
 ### 心に留めておくべき 4 大原則
-1. **`server_default` はカラムが省略された時だけ動く**。`None` を渡すと明示的 NULL 扱いとなり NOT NULL 制約違反で落ちる。
+1. **SQL の `DEFAULT`（`server_default`）は INSERT 文からカラムが省略された時だけ動く**。ORM の通常 INSERT では `None` も未指定扱いとなり `server_default` が効くが、Core の `values(created_at=None)` や ORM の `null()`・UPDATE 時の `None` 代入では明示的 `NULL` となり NOT NULL 制約違反で落ちる（基本は未指定にする）。
 2. **日付単体（`Date`）を UTC で扱うと日付ズレが起きる**。瞬間を記録するなら `DateTime(timezone=True)` にして表示側で現地時間に直す。
 3. **Python で日時を作る時は常に aware（`UTC`）にする**。SQLAlchemy / psycopg は naive datetime にタイムゾーンを勝手に補完してはくれない。
 4. **`onupdate` は DB 制約ではなく SQLAlchemy の自動 SET 注入**。PostgreSQL で自前トリガーを用意しない限り、`server_onupdate` ではなく `onupdate=func.now()` を使う。

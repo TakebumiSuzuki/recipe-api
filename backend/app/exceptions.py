@@ -4,8 +4,8 @@ from fastapi import HTTPException
 
 # Python の Exception が持つ属性（すべての例外が共通で持つ）
 # self.args           # インスタンス生成時に渡した引数のタプル。例: Exception("a", "b") → ("a", "b")
-# self.__traceback__  # traceback オブジェクト（どこで送出されたかの記録）。送出前は None
-# self.__cause__      # `raise B from A` の A。明示的に指定した原因。未指定なら None
+# self.__traceback__  # traceback オブジェクト（どこで送出されたかの記録）。送出前は None。raise された瞬間に記録される
+# self.__cause__      # `raise B from A` の A（別の例外に変換）。明示的に指定した原因。未指定なら None
 # self.__context__    # except 節の中で別の例外を送出したとき、元の例外が自動で入る
 # self.__notes__      # add_note() で後から足したメモの list。add_note する前は属性自体が無い
 
@@ -16,6 +16,10 @@ from fastapi import HTTPException
 # self.headers # 未指定なら None
 
 
+# HTTPException の機能（status_code, detail, headers や FastAPI
+# 側のハンドラでそのまま処理できる性質）はすべて引き継いだうえで、
+# code: str を必須にしたり、details: dict[str, Any] を持たせる
+# （未指定なら {} に統一）のようにフォーマットを規定している。
 class APIException(HTTPException):
     """アプリケーション独自の HTTP 例外基底クラス"""
 

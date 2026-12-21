@@ -258,7 +258,10 @@ RESTRICT | CASCADE | SET NULL | SET DEFAULT | NO ACTION
 `session.commit()`では、メモリ側で以下の重要な処理が自動的に行われています。
 
 1. **コミットした瞬間：Session 内の全キャッシュが「有効期限切れ（expired）」になる**
-   * コミットが成功すると、Identity Map にモデルオブジェクトへの参照を残したまま、インスタンスの `__dict__` からマッピング済み属性がすべて取り除かれ、期限切れ（expired）フラグも立ちます（SQLAlchemy の `expire_on_commit=True` という既定仕様の場合）。
+   * コミットが成功すると、DB の 1 行に対応する各オブジェクト（例：`user`）の属性辞書（`__dict__`）から、`id` を含めた DB カラムの属性（`id`, `name`, `age` 等）がすべて消去され、期限切れ（expired）フラグが立ちます（既定の `expire_on_commit=True` の場合）。
+   * ただしオブジェクト自体は Session から切り離されず、次の 2 つの管理情報だけは残ります。
+     * **オブジェクト側（`_sa_instance_state`）**：そのオブジェクトの主キー（ID）と期限切れフラグ → 後で属性に触れたとき、この ID で自動 `SELECT` できる。
+     * **Session 側（Identity Map）**：「主キー → そのオブジェクト」の対応表 → 後で同じ ID を再取得しても、別インスタンスを作らず同じオブジェクトとして扱える。
    * 自身のコミットに伴う DB
   側の変更（制約・トリガー）に加え、次期トランザクションで他者による更新も正しく読み込むため、メモリ上の属性値を一旦消去する安全設計です。
 
@@ -293,7 +296,7 @@ RESTRICT | CASCADE | SET NULL | SET DEFAULT | NO ACTION
 | **`merge`** | 親を `merge` したら子も自動更新 | **自動で動く**（左と同じ） |
 | **`delete`** | **親の `delete` 時に子にも削除フラグをつける**<br>👉 結果的に flush / commit 時に親子両方に DELETE の SQL が発行される | **親に削除フラグ、子に親IDの NULL 更新フラグ（変更フラグ）がつく**<br>👉 結果的に flush / commit 時に整合性を保つため子の親IDを NULL 更新する UPDATE SQL が発行される |
 | **`expunge`** | 親をセッションから外したら子も外す | **動かない**<br>👉 親だけ外れ、子は残る |
-| **`refresh-expire`** | • 親の `expire()` ➔ 親の全属性（カラム＋リレーション枠）と **子オブジェクト本体** を expire<br>• 親の `refresh()` ➔ 親の全属性（カラム＋リレーション枠）と **子オブジェクト本体** を expire（※その後、親のカラムだけ SELECT で再取得） | • 親の `expire()` ➔ 親の全属性（カラム＋リレーション枠）のみ expire（**子オブジェクト本体は expire されない**）<br>• 親の `refresh()` ➔ 親の全属性（カラム＋リレーション枠）のみ expire（**子オブジェクト本体は expire されない**。※その後、親のカラムだけ SELECT で再取得） |
+| **`refresh-expire`** | **右の動きに加えて、子オブジェクト本体たちも expire された状態になる** | • 親の `expire()` ➔ 親の全属性（カラム＋リレーション枠）が expire される<br>• 親の `refresh()` ➔ 上記の `expire()` を実行した後、カラムのみ SELECT で再取得（※リレーション枠の方は、再取得されず、expire されたままになる点に注意！） |
 | **`delete-orphan`** | **親のリストから外された子に削除フラグをつける**<br>👉 結果的に flush / commit 時にその子の DELETE の SQL が発行される | **削除フラグではなく親IDの NULL 更新フラグがつく**<br>👉 子は消さず、親IDを NULL 更新する UPDATE SQL が発行される |
 
 * 上から 5 つ（`save-update` 〜 `refresh-expire`）を一括有効化する指定が **`cascade="all"`**。
@@ -312,38 +315,37 @@ RESTRICT | CASCADE | SET NULL | SET DEFAULT | NO ACTION
 
 ### `refresh-expire` の詳細まとめ
 
-#### 1. 結局何をするのか？
-**「親に対して `session.refresh()` または `session.expire()` を呼んだとき、親の全属性（カラム＋リレーション枠）だけでなく、リレーション先の子のメモリキャッシュも破棄（expire）する」** 設定。
+#### 1. 仕組みとオン／オフの違い
+**「親に対して `session.refresh()` または `session.expire()` を呼んだとき、親の全属性（カラム＋リレーション枠）だけでなく、リレーション先の子オブジェクト本体のキャッシュも一緒に破棄（expire）する」** 設定です。
 
-* **`session.refresh(親)` の内部動作（2ステップ）**:
-  1. まず親のキャッシュを強制的に破棄（expire）する（`refresh-expire` がオンなら、ここで**ついでに子も expire** する）。
-  2. 直後に親のカラムだけ `SELECT` を飛ばして最新値を詰め直す（子の目録枠 `user.items` はこの場では取得されず、後で触れた瞬間に遅延ロードで更新される）。
-* **重要ポイント**:
-  * 子供の **SELECT（再取得）クエリは走らない。**
-  * 実際の子供のデータは、その後コード内で `item.name` などに**アクセスした瞬間に初めて、裏で遅延取得（Lazy Load）** される。
+* **前提となる大原則（Identity Map の仕様）**:
+  * SQLAlchemy のセッションには、**「すでにメモリ上にある未 expire のオブジェクトに対しては、後から `SELECT` で行を取り直しても中身（カラム値）を上書きせず、新しく取得した情報を捨てる」** という原則がある（`populate_existing=True` を使わない限り）。
+  * そのため、既存オブジェクトの中身をDBの最新値で更新するには、**再取得の前にキャッシュを破棄（expire）しておくこと**が前提になる。
+* **`expire()` / `refresh()` の内部動作（2ステップ）**:
+  1. **キャッシュの破棄（expire）**: まず親の全属性（カラム＋リレーション枠）を強制破棄する（`refresh-expire` がオンなら、ここで**ついでに子オブジェクト本体も expire** する）。**`session.expire(親)` はここで終了**。
+  2. **親の即時再取得（`refresh()` のみ）**: 直後に親のカラムだけ `SELECT` を飛ばして最新値を詰め直す（デフォルト設定では、子リスト `user.items` はこの場では取得されず、後で触れた瞬間に遅延ロードされる）。
+  * ※ `refresh-expire` がオンでも、この時点で**子供の `SELECT`（再取得）クエリは走らない**。あくまでキャッシュを空（expire）にしておくだけ。
+* **オン／オフの挙動の違い（同一トランザクション内）**:
+  親（`User`）と読み込み済みの子（`Item`）がメモリ上にある状態で `session.refresh(user)` を呼んだ場合：
+  * **オフ（デフォルト）**:
+    * 親: カラムは最新化され、リレーション枠（`user.items`）は expire される。
+    * 子本体: **何もしない（未 expire のまま古いキャッシュが残る）**。
+    * 👉 後で `user.items` を参照すると子の `SELECT` が走り、DB上で新しく追加・削除された子の有無はリストに反映される。しかし上記の原則により、**すでに読み込み済みの子についてはDBから取得した値が捨てられて上書きされない**ため、DB側で書き換わっていても手元の `item.name` は古いままになる。
+  * **オン（`refresh-expire`）**:
+    * 親: カラムは最新化され、リレーション枠（`user.items`）は expire される。
+    * 子本体: **親と一緒にキャッシュが破棄（expire）される**。
+    * 👉 後で `user.items` を参照すると子の `SELECT` が走り、DB上で新しく追加・削除された子の有無がリストに反映されるだけでなく、**空（expire 済み）になった既存の子オブジェクトへもその場で最新データが詰め直される**（※`user.items` を通さず手元の `item.name` を直接参照した場合も、その瞬間に裏で `SELECT` が走って最新化される）。
 
-#### 2. オンとオフの違い（同一トランザクション内）
-親（User）と、すでに読み込んである子（Item）がメモリ上にある状態で `session.refresh(user)` を呼んだ場合：
-
-* **オフ（デフォルト）**:
-  * 親: DBから最新化される
-  * 子: **何もしない（古いキャッシュがそのまま残る）**
-  * 👉 DB側で子供が書き換わっていても、手元の `item.name` は古いままになる。
-* **オン（`refresh-expire`）**:
-  * 親: DBから最新化される
-  * 子: **キャッシュが破棄（expire）される**
-  * 👉 その後 `item.name` に触った瞬間に、裏で最新データをDBから再読み込みしてくれる。
-
-#### 3. よくあるシチュエーションと疑問点
+#### 2. よくあるシチュエーションと疑問点
 * **`commit()` の直後に `session.refresh(user)` を呼ぶ場合は？**
   * 👉 **オンでもオフでも挙動は全く同じ。**
   * `commit()` した瞬間にそもそも子供も含め全オブジェクトが expire されるため、オン・オフの差は出ない。
 * **子供も「その場で即座に」最新化したい場合は？**
-  * **`session.refresh(user)`（引数なし）**：不可。`refresh-expire` がオンでも、その場では `items` の SELECT すら飛ばず、目録も中身も更新されない（expire するだけ）。
-  * **`session.refresh(user, attribute_names=["items"])`（引数あり）**：不可。その場で `items` の SELECT は飛び**目録（追加・削除）だけは最新になる**が、引数指定時は `refresh-expire` がオンでも無視される（無効扱いされる）ため、**すでにメモリにある子の中身（`item.name` 等）は上書きされず古いまま**になる。
+  * **`session.refresh(user)`（引数なし）**：不可。`refresh-expire` がオンでも、その場では `items` の SELECT は飛ばず、`user.items` のリストも子の中身もその場では更新されない（expire するだけ）。
+  * **`session.refresh(user, attribute_names=["items"])`（引数あり）**：不可。その場で `items` の全カラムを `SELECT` するため、`user.items` の構成（追加・削除）や未ロードの子は最新値で読み込まれるが、引数指定時は `refresh-expire` がオンでも無視される（無効扱いされる）ため、**すでにメモリにロード済みの子オブジェクトの中身（`item.name` 等）は上書きされず古いまま**になる。
   * 👉 **解決策**：その場で子の中身まで確実に最新化したい場合は、**`select` ＋ `selectinload` ＋ `populate_existing=True`** で取り直す（次の「7. 方針」を参照）。
 
-#### 4. 設定の重要度
+#### 3. 設定の重要度
 * **結論：重要度は「極めて低い」。基本はデフォルト（オフ）のままでOK。**
   1. そもそも手動で `expire()` を呼ぶ機会がほとんどない。
   2. `refresh()` を呼ぶ場面の多くは「新規作成時や `commit()` の直後」だが、その状況ではオン・オフの差が出ない。
@@ -362,10 +364,10 @@ RESTRICT | CASCADE | SET NULL | SET DEFAULT | NO ACTION
 | `attribute_names` なし × オフ（既定） | 全て最新化 | expire される | 何もしない | SQL は飛ぶが **子の値は古いまま** |
 | `attribute_names` なし × オン | 全て最新化 | expire される | **expire される** | SQL が飛び **最新値になる** |
 | `attribute_names=["name"]` × オン/オフ | 指定列のみ最新化 | 何もしない | 何もしない | SQL は飛ばず、メモリの値のまま |
-| `attribute_names=["items"]` × オン/オフ | 何もしない | 即座に再取得 | 何もしない | リストの目録は最新、**既存の子の値は古いまま** |
+| `attribute_names=["items"]` × オン/オフ | 何もしない | 即座に再取得 | 何もしない | リストの構成（追加・削除）と未ロードの子は最新、**既存の子の値は古いまま** |
 
 * `attribute_names` を渡すと、**`refresh-expire` の設定は無視される**（内部で cascade 処理を通らないため）。
-* 「SQL が飛んだのに古いまま」になるのは、**expire されていないオブジェクトは、DB から返ってきた行で上書きしない**という Identity Map の仕様のため。
+* 「SQL が飛んだのに古いまま」になるのは、DB から全カラムが返ってきても、**expire されていない既存オブジェクトは上書きせず DB の値を捨てる**という Identity Map の仕様のため（メモリにまだない未ロード／新規追加の子はそのまま新しく作られる）。
 
 ### 推奨：`select` ＋ `selectinload` ＋ `populate_existing=True`
 
@@ -445,26 +447,29 @@ async_session = async_sessionmaker(engine, expire_on_commit=False)
 `commit()` で再読み込みが走らないため、DB 側のトリガー、`onupdate`、`server_default`（特に `UPDATE` 時の `updated_at` など）はメモリ上に自動反映されません。
 
 * **カラムだけ最新化したい場合**：`await session.refresh(user)` を呼ぶ。
-* **リレーションも返す場合の注意**：引数なしの `await session.refresh(user)` は親の属性を全部リセットするため、事前にロードしていた `user.posts` も未ロードに戻ってしまう（`cascade` 設定に関係なく）。その場合の対処は次の 2 通り：
-  1. **`refresh()` を続けて 2 回呼ぶ**：`await session.refresh(user)` の **後に** `await session.refresh(user, attribute_names=["posts"])` を呼んで `posts` を読み直す（※ 逆順は不可。また `refresh-expire` がオフだと、既存ロード済みの子のカラム値までは上書きされない）。
-  2. **`select` ＋ `selectinload` ＋ `populate_existing=True` で取り直す**：親も子の中身もまとめて DB の最新値で確実に上書きできるため最も安全。
+* **リレーションも返す場合の注意**：引数なしの `await session.refresh(user)` は親の属性を全部リセットするため、事前にロードしていた `user.posts` も未ロード（expire）に戻ってしまう（`cascade` 設定に関係なく）。その場合の対処は次の 2 通り：
+  1. **`select` ＋ `selectinload` ＋ `populate_existing=True` で取り直す（推奨）**：親も子の中身もまとめて DB の最新値で確実に上書きできるため最も安全。
+  2. **`refresh()` を続けて 2 回呼ぶ（簡易策・注意点あり）**：
+     * 1回目 `await session.refresh(user)` で親のカラムを最新化し、2回目 `await session.refresh(user, attribute_names=["posts"])` で未ロードに戻った `user.posts` を読み込み直す。
+     * **注意点**：逆順だと後の `refresh(user)` が `posts` を再び未ロードに戻してしまうため不可。また、すでにメモリにある子の中身（`post.title` 等）まで最新化するには、1回目の時点で子も一緒に expire される状態（`refresh-expire` オン）が必要になり設定依存になる。
 
 #### 3. 同一セッション内で「同じ行を 2 回読む」と古いキャッシュが返る
 `commit()` してもキャッシュが消えないため、同じ `AsyncSession` 内で次のような操作をすると Identity Map の古い値が優先されます。
 
-* `commit()` を 2 回以上挟んで同じ行を再 `select()` する場合
+* `commit()` を挟んで同じ行を再 `select()` する場合（1 回挟んだだけでも起きる）
 * `Depends`（例：`get_current_user`）で先に読んだモデルを、エンドポイント内で `with_for_update()` して最新値で取り直したい場合
 
 このケースでは **`execution_options(populate_existing=True)`** を付けて取り直します（セクション 7 を参照）。
-※ 通常の FastAPI（1 リクエスト＝1 セッション、最後に 1 回だけ `commit()`）であれば、このケースはめったに起きません。
+※ 通常の FastAPI（1 リクエスト＝1 セッション、最後に 1 回だけ `commit()` して終了するフロー）であれば、このケースはめったに起きません。
 
 ---
 
 ### まとめ（`expire_on_commit=False` 前提）
 
-| やりたいこと | 推奨する書き方 |
-| :--- | :--- |
-| 作成・更新後に**カラムだけ**返す | `await session.commit()` のまま返す（DB 自動生成値が必要なら `await session.refresh(user)`） |
-| **リレーションも含めて**返す | `select(User).options(selectinload(User.posts))` で事前にロードしておく |
-| 未ロードのリレーションだけ後から足す | `await session.refresh(user, attribute_names=["posts"])`（※ 既存ロード済みの子の値までは上書きされない） |
-| DB 側変更も含め**親子まとめて最新化** | `select` ＋ `selectinload` ＋ `execution_options(populate_existing=True)` |
+| 状況（`commit()` 後に何を読みたいか） | やること | ポイント |
+| :--- | :--- | :--- |
+| **`user` のカラムだけ読む**（`posts` は読まない） | `await session.commit()` のあとそのまま読む | `updated_at` 等 DB 自動更新値も読むなら `await session.refresh(user)` |
+| **新規作成後に `user.posts` も読む**（0件） | `User(name="Alice", posts=[])` で作成する | `posts=[]` を省略すると未ロード扱いで `MissingGreenlet` になる |
+| **取得・更新後に `user.posts` も読む** | 最初の `select` に `options(selectinload(User.posts))` を付ける | `commit()` 後もメモリに残る（DB 側の自動変更は反映されない） |
+| **取得済みの `user` に未ロードの `posts` だけ後から足す** | `await session.refresh(user, attribute_names=["posts"])` | 初回ロード専用（すでにメモリにある子の値までは上書きしない） |
+| **DB 側の自動変更も含め親子まとめて最新化する** | `commit()` 後に `select` ＋ `selectinload` ＋ `populate_existing=True` | メモリ上の既存オブジェクトを DB の最新値で強制上書きする |

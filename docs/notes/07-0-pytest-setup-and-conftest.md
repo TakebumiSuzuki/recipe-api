@@ -199,7 +199,9 @@ PostgreSQL 公式イメージの「`/docker-entrypoint-initdb.d/` 配下のス�
 5. `session`: pytest 実行全体で 1 度のみ
 
 #### 通常の fixture は「レイジー（遅延評価）」
-`scope="session"` であっても、通常（`autouse=False`）の fixture は**オンデマンド（遅延評価）**で動作する。＊ Falseの時の話ね!! Trueの場合の話はこの項の後。
+`scope="session"` であっても、通常（`autouse=False`）の fixture は**オンデマンド（遅延評価）**で動作する。
+
+（ここ、＊ Falseの時の話ね!! Trueの場合の話はこの項の後。）
 
 - **① `yield` の前（または `return`）: セットアップのタイミング**
   - テストセッション開始時にすぐ実行されるわけではない。
