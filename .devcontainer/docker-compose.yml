@@ -4,6 +4,13 @@ services:
       context: .
     # VS Code がアタッチするためコンテナを生かし続ける
     command: sleep infinity
+    # Antigravity CLI (agy) の Terminal sandbox / auto モード有効化に必要。
+    # Docker デフォルトの /proc マスクにより、サンドボックス内の mount proc が
+    # "operation not permitted" で弾かれるのを防ぐ。
+    # （Linux ホスト等で seccomp / AppArmor が有効な場合は、必要に応じて
+    #   seccomp=unconfined / apparmor=unconfined も追記する）
+    security_opt:
+      - systempaths=unconfined
     # user: は指定しない。Dockerfile の USER node がデフォルトユーザーになる。
     # compose 側で user: を固定すると VS Code Server の初期セットアップで
     # 権限エラーが起きるため、ユーザー切替は devcontainer.json の remoteUser に一任。

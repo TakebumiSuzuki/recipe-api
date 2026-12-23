@@ -23,12 +23,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # /home/node/.local/bin は uv / Antigravity / Claude Code / Codex などのネイティブ CLI や、
-# 将来的に uv tool install 等を使ったときの実行コマンド配置先として PATH に通している
+# 将来的に uv tool install 等を使ったときの実行コマンド配置先として PATH に通している。
+# /home/node/.vite-plus/bin は Vite+ (vp) の配置先（VP_HOME で単一レイアウトに固定し、
+# .bashrc がホスト側ファイルで上書きマウントされても PATH が消えないよう ENV で設定する）。
 # ちなみに、このように Dockerfile の中で ENV として設定した変数は、イメージ(config の Config.Env)に焼き込まれる。
 # ランタイム(dockerd/containerd)は、コンテナ起動時の PID 1 (即時スリープ状態になる)だけでなく、
 # 後から docker exec で入ってくるプロセス(VS Code Server やターミナル等)にも、同じ Config.Env を適用する。
 # そこから生まれる子プロセス(シェル・npm・python 等)は fork/exec の継承で受け継ぐ。
-ENV PATH="/home/node/.local/bin:${PATH}" \
+ENV VP_HOME=/home/node/.vite-plus \
+    PATH="/home/node/.local/bin:/home/node/.vite-plus/bin:${PATH}" \
     SHELL=/bin/bash
 
 # node グループに sudo 権限を付与
@@ -94,6 +97,13 @@ USER node
 #   ※ UV_NO_MODIFY_PATH=1 で .bashrc 等の自動編集を抑止（PATH は上の ENV で設定済み）。
 #   ※ 起動後に `uv self update` でコンテナ再ビルドなしに最新版へ更新可能。
 RUN curl -LsSf https://astral.sh/uv/install.sh | UV_NO_MODIFY_PATH=1 sh
+
+# Vite+ (コマンド名: vp)
+#   コマンド配置先・実体: /home/node/.vite-plus/bin/vp（上の ENV VP_HOME で配置先を固定）
+#   ※ VP_NODE_MANAGER=no で対話プロンプトを抑止しつつ、Node.js 本体はベースイメージ
+#      (node:26-trixie) のものをそのまま使う（重複ダウンロード・shim 干渉を防ぐ）。
+#   ※ 起動後に `vp upgrade` でコンテナ再ビルドなしに最新版へ更新可能。
+RUN curl -fsSL https://vite.plus | VP_NODE_MANAGER=no bash && vp --version
 
 # Antigravity CLI (コマンド名: agy)
 #   コマンド配置先・実体: /home/node/.local/bin/agy (単一バイナリ)
